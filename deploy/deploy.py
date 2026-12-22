@@ -7,13 +7,14 @@ Touches only this app's own pieces on the server:
 Other apps, sites and databases are left alone.
 
 Usage (from the project root):
-  set DEPLOY_HOST=156.67.104.242
-  set DEPLOY_USER=root
-  set DEPLOY_PASSWORD=...
   python deploy/deploy.py            # full deploy
   python deploy/deploy.py --init-db  # also run the (re-runnable) schema script
+DEPLOY_HOST / DEPLOY_USER may be set to override the defaults below. The server password is asked
+for on every run (typed, never shown or stored), so each deployment is confirmed by hand.
 """
+import getpass
 import io
+import subprocess
 import os
 import sys
 import tarfile
@@ -62,14 +63,35 @@ def run(ssh, cmd, check=True):
     return code
 
 
+def git(*args):
+    try:
+        return subprocess.run(['git', *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return ''
+
+
 def main():
     host = os.environ.get('DEPLOY_HOST', '156.67.104.242')
     user = os.environ.get('DEPLOY_USER', 'root')
-    password = os.environ.get('DEPLOY_PASSWORD')
-    if not password:
-        sys.exit('Set DEPLOY_PASSWORD first.')
     if not os.path.exists(os.path.join(ROOT, 'backend', '.env')):
         sys.exit('backend/.env is missing (copy backend/.env.example and fill it in).')
+
+    # Say what is about to go out, then ask for the password: typing it confirms this deployment.
+    branch = git('branch', '--show-current') or '?'
+    commit = git('log', '-1', '--format=%h %s') or '?'
+    dirty = git('status', '--porcelain')
+    print(f'Deploying {APP} to {user}@{host}  ->  https://{SUBDOMAIN}')
+    print(f'  branch: {branch}   commit: {commit}')
+    if dirty:
+        print('  note: this folder has uncommitted changes; they are deployed too:')
+        for line in dirty.splitlines()[:10]:
+            print('    ' + line)
+    try:
+        password = getpass.getpass(f'Password for {user}@{host} (Enter on empty cancels): ')
+    except (KeyboardInterrupt, EOFError):
+        sys.exit('\nCancelled: nothing was deployed.')
+    if not password:
+        sys.exit('Cancelled: nothing was deployed.')
 
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
