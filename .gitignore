@@ -1,0 +1,19 @@
+# Dependencies and builds
+node_modules/
+dist/
+build/
+
+# Secrets: real settings live only in .env on each machine (see backend/.env.example)
+.env
+.env.*
+!.env.example
+
+# Logs and local tooling
+*.log
+npm-debug.log*
+.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+__pycache__/

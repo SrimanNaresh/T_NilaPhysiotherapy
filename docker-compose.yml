@@ -1,0 +1,22 @@
+# Nila Physiotherapy - Docker Compose (server 156.67.104.242)
+# Containers bind to 127.0.0.1 only; host nginx (deploy/nginx-site.conf) terminates TLS:
+#   /api/ -> 127.0.0.1:5230 (backend)
+#   /     -> 127.0.0.1:3230 (frontend)
+services:
+  backend:
+    build: ./backend
+    container_name: nilaphysiotherapy-backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    ports:
+      - "127.0.0.1:5230:5000"
+
+  frontend:
+    build: ./frontend
+    container_name: nilaphysiotherapy-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:3230:80"
