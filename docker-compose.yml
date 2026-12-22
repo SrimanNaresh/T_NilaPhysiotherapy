@@ -11,6 +11,9 @@ services:
       - ./backend/.env
     ports:
       - "127.0.0.1:5230:5000"
+    # WhatsApp login: kept outside the container so a redeploy does not need a new QR scan.
+    volumes:
+      - whatsapp_session:/app/.wwebjs_auth
 
   frontend:
     build: ./frontend
@@ -20,3 +23,6 @@ services:
       - backend
     ports:
       - "127.0.0.1:3230:80"
+
+volumes:
+  whatsapp_session:

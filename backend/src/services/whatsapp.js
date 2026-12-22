@@ -111,7 +111,7 @@ async function start(retry = true) {
     authStrategy: new LocalAuth({ dataPath: DATA_DIR }),
     // After a scan, the first sync of a busy phone can take longer than the default 30 s.
     authTimeoutMs: 60000,
-    puppeteer: { headless: true, executablePath: exe, args: ['--no-sandbox', '--disable-setuid-sandbox'] },
+    puppeteer: { headless: true, executablePath: exe, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] },
   });
   client.on('qr', async (qr) => {
     if (!shownQr) console.log('WhatsApp: QR code ready — scan it from the clinic phone');
