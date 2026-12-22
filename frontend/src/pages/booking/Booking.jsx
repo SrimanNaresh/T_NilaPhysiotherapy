@@ -4,6 +4,7 @@ import { Ticket, Search, Printer, XCircle, CalendarX2, RefreshCw, ArrowLeftRight
 import api, { errMsg } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import ReferralSelect from '../../components/ReferralSelect';
+import { useWhatsAppOption, waResult } from '../../components/WhatsAppOption';
 import { fClock, fDate, today } from '../../lib/fmt';
 import { Badge, Button, Field, Input, Modal, PageHeader, Select, STATUS_COLOR, Table, Textarea, useToast } from '../../components/ui';
 
@@ -310,17 +311,32 @@ function IssueToken({ data, slot, clinic, onDone }) {
   const [busy, setBusy] = useState(false);
   const [doctors, setDoctors] = useState([]);
   const [adding, setAdding] = useState(false); // registering a new patient
+  const wa = useWhatsAppOption(); // WhatsApp message on Book
   useEffect(() => { api.get('/employees', { params: { type: 'Doctor' } }).then((r) => setDoctors(r.data)); }, []);
 
   const search = async (e) => {
     e?.preventDefault();
     setRows((await api.get('/patients', { params: q })).data);
   };
+  // One token per patient per day: the token this patient already holds on this date, if any.
+  const heldToken = (pid) => {
+    for (const g of data.groups || []) {
+      const s = g.slots.find((x) => x.Booking && x.Booking.PatientId === pid && x.Booking.Status !== 'Cancelled');
+      if (s) return { VisitType: g.VisitType, TokenNo: s.TokenNo, Time: s.Time };
+    }
+    return null;
+  };
+  const pick = (r) => {
+    const held = heldToken(r.PatientId);
+    if (held) toast(`${r.Name} already has ${held.VisitType} token ${held.TokenNo} (${fClock(held.Time)}) on this day. One token per patient per day.`, 'error');
+    else setSel(r);
+  };
   const issue = async (print) => {
     setBusy(true);
     try {
-      const bk = (await api.post('/tokens', { Date: data.date, TokenNo: slot.TokenNo, VisitType: slot.VisitType, PatientId: sel.PatientId, ...f })).data;
+      const bk = (await api.post('/tokens', { Date: data.date, TokenNo: slot.TokenNo, VisitType: slot.VisitType, PatientId: sel.PatientId, ...f, ...wa.payload() })).data;
       toast(`${slot.VisitType} token ${slot.TokenNo} booked for ${sel.Name}`);
+      waResult(toast, bk.whatsapp);
       if (print) printSlip(clinic, data, slot, bk);
       onDone();
     } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }
@@ -349,7 +365,8 @@ function IssueToken({ data, slot, clinic, onDone }) {
           </Field>
           <Field label="Notes" className="sm:col-span-3"><Textarea rows={1} value={f.Notes} onChange={(e) => setF({ ...f, Notes: e.target.value })} placeholder="Reason for visit (optional)" /></Field>
         </div>
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="mr-auto">{wa.element}</div>
           <Button variant="secondary" icon={Ticket} loading={busy} onClick={() => issue(false)}>Book</Button>
           <Button icon={Printer} loading={busy} onClick={() => issue(true)}>Book &amp; Print</Button>
         </div>
@@ -358,7 +375,7 @@ function IssueToken({ data, slot, clinic, onDone }) {
   }
   return (
     <div className="space-y-3">
-      {adding && <NewPatient initial={q} onCancel={() => setAdding(false)} onSaved={(p) => { setAdding(false); setSel(p); }} />}
+      {adding && <NewPatient initial={q} onCancel={() => setAdding(false)} onSaved={(p) => { setAdding(false); pick(p); }} />}
       {!adding && <form onSubmit={search} className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto_auto]">
         <Field label="Patient Name"><Input autoFocus value={q.name} onChange={(e) => setQ({ ...q, name: e.target.value })} /></Field>
         <Field label="Mobile No"><Input inputMode="numeric" value={q.mobile} onChange={(e) => setQ({ ...q, mobile: e.target.value.replace(/\D/g, '') })} /></Field>
@@ -366,13 +383,18 @@ function IssueToken({ data, slot, clinic, onDone }) {
         <Button type="button" variant="secondary" icon={UserPlus} onClick={() => setAdding(true)}>New Patient</Button>
       </form>}
       {!adding && rows && (
-        <Table keyField="PatientId" rows={rows} onRowClick={setSel} empty={
+        <Table keyField="PatientId" rows={rows} onRowClick={pick} empty={
           <span>No matching patient. <button type="button" className="font-medium text-brand-700 underline" onClick={() => setAdding(true)}>Register a new patient</button></span>
         } columns={[
           { label: 'Patient ID', render: (r) => <span className="font-mono text-brand-700">{r.PatientCode}</span> },
           { label: 'Name', key: 'Name' },
           { label: 'Mobile No', key: 'MobileNo' },
-          { label: '', className: 'text-right', render: () => <span className="text-xs font-medium text-brand-700">Select →</span> },
+          { label: '', className: 'text-right', render: (r) => {
+            const held = heldToken(r.PatientId);
+            return held
+              ? <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700" title="One token per patient per day">Already booked · {held.VisitType} #{held.TokenNo} · {fClock(held.Time)}</span>
+              : <span className="text-xs font-medium text-brand-700">Select →</span>;
+          } },
         ]} />
       )}
     </div>

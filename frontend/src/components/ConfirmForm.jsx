@@ -3,6 +3,9 @@ import { CheckCircle2 } from 'lucide-react';
 import api, { errMsg } from '../lib/api';
 import { fClock, nowLocal } from '../lib/fmt';
 import { Button, Field, Input, Select, Textarea, useToast } from './ui';
+import { useWhatsAppOption, waResult } from './WhatsAppOption';
+
+export { waResult };
 
 const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -12,6 +15,7 @@ export default function ConfirmForm({ patient, defaultType = 'Walk-in', defaultT
   const [doctors, setDoctors] = useState([]);
   const [f, setF] = useState({ DoctorId: '', BookingType: defaultType, ConfirmTime: defaultTime || nowLocal(), Notes: '' });
   const [busy, setBusy] = useState(false);
+  const wa = useWhatsAppOption(); // WhatsApp message on Confirm
 
   useEffect(() => {
     api.get('/employees', { params: { type: 'Doctor' } }).then((r) => {
@@ -24,8 +28,9 @@ export default function ConfirmForm({ patient, defaultType = 'Walk-in', defaultT
   const save = async () => {
     setBusy(true);
     try {
-      await api.post('/bookings', { ...f, PatientId: patient.PatientId });
+      const r = await api.post('/bookings', { ...f, PatientId: patient.PatientId, ...wa.payload() });
       toast(`${patient.Name} confirmed`);
+      waResult(toast, r.data.whatsapp);
       onDone?.();
     } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }
   };
@@ -53,7 +58,10 @@ export default function ConfirmForm({ patient, defaultType = 'Walk-in', defaultT
         </Select>
       </Field>
       <Field label="Notes" className="sm:col-span-3"><Textarea rows={2} value={f.Notes} onChange={(e) => setF({ ...f, Notes: e.target.value })} placeholder="Complaint / reason for visit (optional)" /></Field>
-      <div className="flex justify-end sm:col-span-3"><Button icon={CheckCircle2} loading={busy} onClick={save}>Confirm</Button></div>
+      <div className="flex flex-wrap items-center justify-end gap-3 sm:col-span-3">
+        <div className="mr-auto">{wa.element}</div>
+        <Button icon={CheckCircle2} loading={busy} onClick={save}>Confirm</Button>
+      </div>
     </div>
   );
 }

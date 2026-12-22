@@ -44,6 +44,22 @@ ALTER TABLE ClinicMaster ADD
     WhatsAppOwner      NVARCHAR(10) NULL,
     WhatsAppVerifiedAt DATETIME     NULL;
 
+-- WhatsApp message templates staff pick when sending ({name} = patient, {clinic} = clinic name).
+IF NOT EXISTS (SELECT * FROM sysobjects WHERE name='WhatsAppTemplate' AND xtype='U')
+BEGIN
+CREATE TABLE WhatsAppTemplate (
+    TemplateId INT IDENTITY(1,1) PRIMARY KEY,
+    Name       NVARCHAR(100) NOT NULL,
+    Body       NVARCHAR(MAX) NOT NULL,
+    IsDefault  BIT NOT NULL DEFAULT 0,
+    CreatedAt  DATETIME NOT NULL DEFAULT GETDATE(),
+    UpdatedAt  DATETIME NOT NULL DEFAULT GETDATE()
+);
+INSERT INTO WhatsAppTemplate (Name, Body, IsDefault) VALUES (N'Thank you for contacting',
+  N'Thank you for contacting Nila Physiotherapy! Please let us know how we can help you.' + CHAR(10) + CHAR(10)
+  + N'நிலா பிசியோதெரபியை தொடர்பு கொண்டதற்கு நன்றி! உங்களுக்கு எப்படி உதவ முடியும் என்பதை எங்களுக்குத் தெரியப்படுத்தவும்.', 1);
+END
+
 -- Letterhead details for printed sheets.
 IF COL_LENGTH('ClinicMaster', 'Qualification') IS NULL
 ALTER TABLE ClinicMaster ADD
@@ -145,6 +161,9 @@ ALTER TABLE Booking ADD TokenNo INT NULL;
 -- Clinic | Home Visit: which token grid the token belongs to (NULL = Clinic, for older bookings).
 IF COL_LENGTH('Booking', 'VisitType') IS NULL
 ALTER TABLE Booking ADD VisitType NVARCHAR(20) NULL;
+-- When the patient arrived (Patient Check-in › Confirm); NULL = not yet.
+IF COL_LENGTH('Booking', 'CheckInTime') IS NULL
+ALTER TABLE Booking ADD CheckInTime DATETIME NULL;
 
 -- The clinic's token schedule (one row, Id=1), set on the Token Generation page.
 IF NOT EXISTS (SELECT * FROM sysobjects WHERE name='TokenSchedule' AND xtype='U')

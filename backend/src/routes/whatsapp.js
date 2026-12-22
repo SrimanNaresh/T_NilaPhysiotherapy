@@ -138,4 +138,107 @@ router.post('/whatsapp/send', h(async (req, res) => {
   } catch (e) { throw bad(e.message, e.status || 500); }
 }));
 
+/* ---------- Message templates: ready-made texts staff pick when sending ---------- */
+// {name} becomes the patient's name and {clinic} the clinic name when the template is used.
+const WELCOME = 'Thank you for contacting Nila Physiotherapy! Please let us know how we can help you.\n\n'
+  + 'நிலா பிசியோதெரபியை தொடர்பு கொண்டதற்கு நன்றி! உங்களுக்கு எப்படி உதவ முடியும் என்பதை எங்களுக்குத் தெரியப்படுத்தவும்.';
+let templatesReady = null;
+const ensureTemplates = () => {
+  templatesReady ||= (async () => {
+    const [made] = await query(`IF OBJECT_ID('WhatsAppTemplate', 'U') IS NULL
+      BEGIN
+        CREATE TABLE WhatsAppTemplate (
+          TemplateId INT IDENTITY(1,1) PRIMARY KEY,
+          Name       NVARCHAR(100) NOT NULL,
+          Body       NVARCHAR(MAX) NOT NULL,
+          IsDefault  BIT NOT NULL DEFAULT 0,
+          CreatedAt  DATETIME NOT NULL DEFAULT GETDATE(),
+          UpdatedAt  DATETIME NOT NULL DEFAULT GETDATE());
+        SELECT 1 AS Created;
+      END`);
+    if (made?.Created) await query('INSERT INTO WhatsAppTemplate (Name, Body, IsDefault) VALUES (@n, @b, 1)', { n: 'Thank you for contacting', b: WELCOME });
+  })().catch((e) => { templatesReady = null; throw e; });
+  return templatesReady;
+};
+
+const listTemplates = () => query('SELECT TemplateId, Name, Body, IsDefault, UpdatedAt FROM WhatsAppTemplate ORDER BY IsDefault DESC, Name');
+function templateBody(b) {
+  const name = String(b?.Name || '').trim().slice(0, 100);
+  const body = String(b?.Body || '').trim();
+  if (!name) throw bad('Enter a template name');
+  if (!body) throw bad('Enter the template message');
+  if (body.length > 4000) throw bad('The message can be at most 4000 characters');
+  return { name, body, def: b?.IsDefault ? 1 : 0 };
+}
+async function saveTemplate(id, b) {
+  const t = templateBody(b);
+  const [dup] = await query('SELECT TemplateId FROM WhatsAppTemplate WHERE Name=@n AND TemplateId<>ISNULL(@id, 0)', { n: t.name, id });
+  if (dup) throw bad('A template with this name already exists');
+  // Only one default: it is the one the send window opens with.
+  if (t.def) await query('UPDATE WhatsAppTemplate SET IsDefault=0');
+  if (id) {
+    const [row] = await query('UPDATE WhatsAppTemplate SET Name=@n, Body=@b, IsDefault=@d, UpdatedAt=GETDATE() OUTPUT INSERTED.TemplateId WHERE TemplateId=@id', { n: t.name, b: t.body, d: t.def, id });
+    if (!row) throw bad('Template not found', 404);
+  } else {
+    await query('INSERT INTO WhatsAppTemplate (Name, Body, IsDefault) VALUES (@n, @b, @d)', { n: t.name, b: t.body, d: t.def });
+  }
+}
+
+// Send a template (the chosen one, else the default) to a patient, e.g. when a visit is confirmed.
+// Never throws: the visit is already saved, so a WhatsApp problem only comes back as { sent: false, reason }.
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// DATETIME values are clinic wall-clock: read the digits, not the timezone.
+const pad2 = (n) => String(n).padStart(2, '0');
+function wallParts(v) {
+  const d = v instanceof Date ? v : new Date(v);
+  return { y: d.getUTCFullYear(), mo: d.getUTCMonth(), d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes() };
+}
+const fmtDate = (p) => `${pad2(p.d)}-${MONTHS[p.mo]}-${p.y}`;
+const fmtTime = (p) => `${((p.h + 11) % 12) + 1}:${pad2(p.mi)} ${p.h < 12 ? 'AM' : 'PM'}`;
+
+// {name} {clinic} {date} {time} {token} {doctor} -> values. Date / time / token / doctor come from the booking when given.
+export function fillTemplate(body, v) {
+  return String(body || '')
+    .replaceAll('{name}', v.name || '')
+    .replaceAll('{clinic}', v.clinic || 'Nila Physiotherapy')
+    .replaceAll('{date}', v.date || '')
+    .replaceAll('{time}', v.time || '')
+    .replaceAll('{token}', v.token || '')
+    .replaceAll('{doctor}', v.doctor || '');
+}
+
+export async function sendTemplateToPatient(patientId, templateId, bookingId) {
+  try {
+    await ensureTemplates();
+    const [t] = templateId
+      ? await query('SELECT Name, Body FROM WhatsAppTemplate WHERE TemplateId=@id', { id: Number(templateId) })
+      : await query('SELECT TOP 1 Name, Body FROM WhatsAppTemplate WHERE IsDefault=1');
+    if (!t) return { sent: false, reason: 'No default WhatsApp template. Set one in Clinic Master.' };
+    const [p] = await query('SELECT Name FROM Patient WHERE PatientId=@pid', { pid: Number(patientId) });
+    const number = await patientNumber(Number(patientId));
+    await requireSender();
+    const [c] = await query('SELECT TOP 1 ClinicName FROM ClinicMaster ORDER BY ClinicId');
+    const [bk] = bookingId ? await query(`SELECT b.ConfirmTime, b.TokenNo, e.Name AS DoctorName FROM Booking b
+      LEFT JOIN Employee e ON e.EmployeeId=b.DoctorId WHERE b.BookingId=@id`, { id: Number(bookingId) }) : [];
+    const when = wallParts(bk?.ConfirmTime || new Date(Date.now() + 330 * 60000)); // no booking: now, in IST
+    const text = fillTemplate(t.Body, {
+      name: p?.Name, clinic: c?.ClinicName, date: fmtDate(when), time: fmtTime(when),
+      token: bk?.TokenNo ? String(bk.TokenNo) : '', doctor: bk?.DoctorName || '',
+    });
+    await wa.send(number, text, []);
+    return { sent: true, template: t.Name, number };
+  } catch (e) {
+    return { sent: false, reason: e.message };
+  }
+}
+
+router.get('/whatsapp/templates', h(async (req, res) => { await ensureTemplates(); res.json(await listTemplates()); }));
+router.post('/whatsapp/templates', h(async (req, res) => { await ensureTemplates(); await saveTemplate(null, req.body); res.json(await listTemplates()); }));
+router.put('/whatsapp/templates/:id', h(async (req, res) => { await ensureTemplates(); await saveTemplate(Number(req.params.id), req.body); res.json(await listTemplates()); }));
+router.delete('/whatsapp/templates/:id', h(async (req, res) => {
+  await ensureTemplates();
+  await query('DELETE FROM WhatsAppTemplate WHERE TemplateId=@id', { id: Number(req.params.id) });
+  res.json(await listTemplates());
+}));
+
 export default router;

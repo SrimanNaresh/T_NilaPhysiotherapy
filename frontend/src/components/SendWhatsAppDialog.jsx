@@ -3,7 +3,8 @@ import { Paperclip, X, FileText, Loader2 } from 'lucide-react';
 import api, { errMsg } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { WhatsAppIcon, WhatsAppLinkPanel, useWhatsAppLink, waNumber } from '../lib/whatsapp';
-import { Button, Modal, Textarea, useToast } from './ui';
+import { Button, Modal, Select, Textarea, useToast } from './ui';
+import { fillTemplate } from './WhatsAppTemplates';
 
 const MAX_FILES = 10;
 const MAX_FILE = 10 * 1024 * 1024;
@@ -43,15 +44,31 @@ export default function SendWhatsAppDialog({ open, onClose, patient }) {
   const [files, setFiles] = useState([]); // { name, type, dataUrl, size }
   const [busy, setBusy] = useState(false);
   const [check, setCheck] = useState(null);
+  const [templates, setTemplates] = useState([]);
+  const [tpl, setTpl] = useState('');
   const { st, connect } = useWhatsAppLink(open);
   const number = waNumber(patient?.MobileNo);
   const okNumber = number.length >= 11;
 
+  const fill = (t) => fillTemplate(t.Body, { name: patient?.Name, clinic: clinic?.ClinicName });
+  // Opens with the default template when there is one, else a plain greeting.
   useEffect(() => {
     if (!open) return;
-    setFiles([]);
+    setFiles([]); setTpl('');
     setText(`Hello ${patient?.Name || ''},\n\n\n— ${clinic?.ClinicName || 'Nila Physiotherapy'}`.replace(/ ,/, ','));
+    api.get('/whatsapp/templates').then((r) => {
+      setTemplates(r.data);
+      const def = r.data.find((t) => t.IsDefault);
+      if (def) { setTpl(String(def.TemplateId)); setText(fill(def)); }
+    }).catch(() => setTemplates([]));
   }, [open, patient?.PatientId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pickTemplate = (id) => {
+    const t = templates.find((x) => String(x.TemplateId) === id);
+    if (t && text.trim() && !window.confirm(`Replace the message with the "${t.Name}" template?`)) return;
+    setTpl(id);
+    if (t) setText(fill(t));
+  };
 
   // Same sender check as the server: the linked phone must be the verified Clinic Master number.
   useEffect(() => {
@@ -102,6 +119,15 @@ export default function SendWhatsAppDialog({ open, onClose, patient }) {
         <WhatsAppLinkPanel st={st} connect={connect} />
         {ready && check && !check.verified && (
           <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-13 text-red-700">{check.problem}</p>
+        )}
+        {templates.length > 0 && (
+          <div>
+            <label htmlFor="wa-template" className="label">Template</label>
+            <Select id="wa-template" value={tpl} onChange={(e) => pickTemplate(e.target.value)}>
+              <option value="">— Type my own message —</option>
+              {templates.map((t) => <option key={t.TemplateId} value={t.TemplateId}>{t.Name}{t.IsDefault ? ' (default)' : ''}</option>)}
+            </Select>
+          </div>
         )}
         <div>
           <label htmlFor="wa-free-text" className="label">Message</label>

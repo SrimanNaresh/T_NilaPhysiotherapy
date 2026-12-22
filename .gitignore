@@ -17,3 +17,7 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 __pycache__/
+
+# WhatsApp Web login session and cache (private, per machine)
+.wwebjs_auth/
+.wwebjs_cache/

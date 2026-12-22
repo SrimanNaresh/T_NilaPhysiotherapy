@@ -5,6 +5,7 @@ import { useAuth } from '../../lib/auth';
 import { fDateTime } from '../../lib/fmt';
 import { WhatsAppIcon, WhatsAppLinkPanel, useWhatsAppLink, waNumber } from '../../lib/whatsapp';
 import { Button, Card, Field, Input, PageHeader, Textarea, useToast } from '../../components/ui';
+import WhatsAppTemplates from '../../components/WhatsAppTemplates';
 
 // WhatsApp sender: number to send from (clinic's or doctor's) and its link-up. Verified when the phone
 // that scans the QR code is this same number.
@@ -87,6 +88,7 @@ function WhatsAppSetup({ f, setF, saved }) {
           </>
         )}
       </div>
+      <WhatsAppTemplates />
     </Card>
   );
 }

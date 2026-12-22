@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { query, h, bad, nz, num, withTransaction } from '../db/query.js';
 import { loadBill } from '../services/billPdf.js';
 import { ensureAssessmentSchema } from './assessmentOptions.js';
+import { sendTemplateToPatient } from './whatsapp.js';
 
 const router = Router();
 
@@ -35,12 +36,68 @@ router.post('/bookings', h(async (req, res) => {
   const dup = await query(`SELECT BookingId FROM Booking WHERE PatientId=@p AND Status='Confirmed'
       AND CAST(ConfirmTime AS DATE) = CAST(ISNULL(CAST(@w AS DATETIME), GETDATE()) AS DATE)`, { p: Number(b.PatientId), w: when });
   if (dup.length) throw bad('This patient is already confirmed for that day');
-  const [row] = await query(`INSERT INTO Booking (PatientId, DoctorId, BookingType, ConfirmTime, Notes, CreatedBy)
-    OUTPUT INSERTED.BookingId VALUES (@p, @d, @bt, ISNULL(CAST(@w AS DATETIME), GETDATE()), @n, @u)`, {
+  await ensureCheckIn();
+  // Confirmed at the desk: the patient is here, so a visit for today counts as checked in now.
+  const [row] = await query(`INSERT INTO Booking (PatientId, DoctorId, BookingType, ConfirmTime, Notes, CreatedBy, CheckInTime)
+    OUTPUT INSERTED.BookingId VALUES (@p, @d, @bt, ISNULL(CAST(@w AS DATETIME), GETDATE()), @n, @u,
+      CASE WHEN CAST(ISNULL(CAST(@w AS DATETIME), GETDATE()) AS DATE) = CAST(GETDATE() AS DATE) THEN GETDATE() END)`, {
     p: Number(b.PatientId), d: b.DoctorId ? Number(b.DoctorId) : null, bt: b.BookingType || 'Walk-in',
     w: when, n: nz(b.Notes), u: req.user.userName,
   });
-  res.json(row);
+  // WhatsApp message to the patient (default template unless another was picked); the visit is saved either way.
+  const whatsapp = b.SendWhatsApp ? await sendTemplateToPatient(b.PatientId, b.TemplateId, row.BookingId) : null;
+  res.json({ ...row, whatsapp });
+}));
+
+/* ---------- Patient Check-in: appointments of a day, and "Confirm" = the patient has arrived ---------- */
+// Booking.CheckInTime: when the patient arrived (NULL = not yet). Status (Confirmed → Examined → Billed) is unchanged.
+let checkInReady = null;
+const ensureCheckIn = () => {
+  checkInReady ||= query(`
+    IF COL_LENGTH('Booking', 'CheckInTime') IS NULL ALTER TABLE Booking ADD CheckInTime DATETIME NULL;
+    IF COL_LENGTH('Booking', 'VisitType') IS NULL ALTER TABLE Booking ADD VisitType NVARCHAR(20) NULL;`)
+    .catch((e) => { checkInReady = null; throw e; });
+  return checkInReady;
+};
+
+// Patients with their appointment on `date` (or, when searching, the next one on or after it).
+// No name / mobile: only patients who have an appointment that day. With name / mobile: every matching patient.
+router.get('/checkin', h(async (req, res) => {
+  await ensureCheckIn();
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : null;
+  const n = String(req.query.name || '').trim(); const m = String(req.query.mobile || '').trim();
+  const searching = !!(n || m);
+  res.json(await query(`
+    SELECT TOP 500 p.*, a.BookingId, a.ConfirmTime AS ApptTime, a.TokenNo, ISNULL(a.VisitType, 'Clinic') AS VisitType,
+           a.BookingType, a.Status AS BookingStatus, a.CheckInTime, e.Name AS DoctorName
+    FROM Patient p
+    OUTER APPLY (SELECT TOP 1 b.* FROM Booking b
+                 WHERE b.PatientId = p.PatientId AND b.Status <> 'Cancelled'
+                   AND CAST(b.ConfirmTime AS DATE) >= ISNULL(@d, CAST(GETDATE() AS DATE))
+                   AND (@srch = 1 OR CAST(b.ConfirmTime AS DATE) = ISNULL(@d, CAST(GETDATE() AS DATE)))
+                 ORDER BY b.ConfirmTime) a
+    LEFT JOIN Employee e ON e.EmployeeId = a.DoctorId
+    WHERE p.IsActive = 1
+      AND (@srch = 1 OR a.BookingId IS NOT NULL)
+      AND (@n = '' OR p.Name LIKE '%'+@n+'%')
+      AND (@m = '' OR p.MobileNo LIKE '%'+@m+'%')
+    ORDER BY CASE WHEN a.BookingId IS NULL THEN 1 ELSE 0 END, a.ConfirmTime, p.PatientId DESC`,
+  { d: date, n, m, srch: searching ? 1 : 0 }));
+}));
+
+// Confirm: marks today's appointment as arrived (checked in).
+router.put('/bookings/:id/checkin', h(async (req, res) => {
+  await ensureCheckIn();
+  const id = Number(req.params.id);
+  const [bk] = await query(`SELECT PatientId, Status, CheckInTime, CASE WHEN CAST(ConfirmTime AS DATE) = CAST(GETDATE() AS DATE) THEN 1 ELSE 0 END AS IsToday
+    FROM Booking WHERE BookingId=@id`, { id });
+  if (!bk) throw bad('Not found', 404);
+  if (bk.Status === 'Cancelled') throw bad('This appointment was cancelled');
+  if (bk.CheckInTime) throw bad('Already confirmed');
+  if (!bk.IsToday) throw bad("Only today's appointments can be confirmed");
+  const [row] = await query('UPDATE Booking SET CheckInTime=GETDATE() OUTPUT INSERTED.CheckInTime WHERE BookingId=@id', { id });
+  const whatsapp = req.body?.SendWhatsApp ? await sendTemplateToPatient(bk.PatientId, req.body.TemplateId, id) : null;
+  res.json({ ...row, whatsapp });
 }));
 
 router.put('/bookings/:id/cancel', h(async (req, res) => {
@@ -249,6 +306,20 @@ async function claimToken(tx, date, vt, slot, exceptBookingId = 0) {
   if (taken.length) throw bad(`${vt} token ${slot.TokenNo} is already taken`);
 }
 
+// One token per patient per day: any booking that day that is not cancelled (Confirmed, Examined or Billed) blocks another.
+async function oneTokenPerDay(tx, patientId, date, exceptId = 0) {
+  const [d] = await query(`SELECT TOP 1 p.Name, b.TokenNo, ISNULL(b.VisitType, 'Clinic') AS VisitType, CONVERT(VARCHAR(5), b.ConfirmTime, 108) AS Tm
+    FROM Booking b JOIN Patient p ON p.PatientId=b.PatientId
+    WHERE b.PatientId=@p AND b.Status<>'Cancelled' AND CAST(b.ConfirmTime AS DATE)=@dt AND b.BookingId<>@id
+    ORDER BY b.ConfirmTime`, { p: Number(patientId), dt: date, id: exceptId }, tx);
+  if (!d) return;
+  const [h, m] = d.Tm.split(':').map(Number);
+  const at = `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  throw bad(d.TokenNo
+    ? `${d.Name} already has ${d.VisitType} token ${d.TokenNo} (${at}) on that day. One token per patient per day.`
+    : `${d.Name} already has a visit at ${at} on that day. One token per patient per day.`);
+}
+
 router.post('/tokens', h(async (req, res) => {
   const b = req.body || {};
   if (!b.PatientId) throw bad('Select a patient');
@@ -261,9 +332,7 @@ router.post('/tokens', h(async (req, res) => {
   }
   const row = await withTransaction(async (tx) => {
     await claimToken(tx, date, vt, slot);
-    const dup = await query(`SELECT BookingId FROM Booking WHERE PatientId=@p AND Status='Confirmed' AND CAST(ConfirmTime AS DATE)=@dt`,
-      { p: Number(b.PatientId), dt: date }, tx);
-    if (dup.length) throw bad('This patient is already confirmed for that day');
+    await oneTokenPerDay(tx, b.PatientId, date);
     const [r] = await query(`INSERT INTO Booking (PatientId, DoctorId, BookingType, ConfirmTime, Notes, CreatedBy, TokenNo, VisitType)
       OUTPUT INSERTED.BookingId VALUES (@p, @d, @bt, CAST(@w AS DATETIME), @n, @u, @tn, @vt)`, {
       p: Number(b.PatientId), d: doctorId, bt: b.BookingType || 'Booking', w: `${date} ${slot.Time}`, n: nz(b.Notes), u: req.user.userName, tn: slot.TokenNo, vt,
@@ -271,7 +340,8 @@ router.post('/tokens', h(async (req, res) => {
     return r;
   });
   const [full] = await query(`${BOOKING_SELECT} WHERE b.BookingId=@id`, { id: row.BookingId });
-  res.json(full);
+  const whatsapp = b.SendWhatsApp ? await sendTemplateToPatient(b.PatientId, b.TemplateId, row.BookingId) : null;
+  res.json({ ...full, whatsapp });
 }));
 
 // Moves a confirmed booking to another date and/or token (Clinic or Home Visit). Patient, doctor and notes stay.
@@ -283,9 +353,7 @@ router.put('/bookings/:id/move', h(async (req, res) => {
   const { date, vt, slot } = await wantedSlot(req.body || {});
   await withTransaction(async (tx) => {
     await claimToken(tx, date, vt, slot, id);
-    const dup = await query(`SELECT BookingId FROM Booking WHERE PatientId=@p AND Status='Confirmed' AND CAST(ConfirmTime AS DATE)=@dt AND BookingId<>@id`,
-      { p: bk.PatientId, dt: date, id }, tx);
-    if (dup.length) throw bad('This patient already has another booking on that day');
+    await oneTokenPerDay(tx, bk.PatientId, date, id);
     await query(`UPDATE Booking SET ConfirmTime=CAST(@w AS DATETIME), TokenNo=@tn, VisitType=@vt WHERE BookingId=@id`,
       { w: `${date} ${slot.Time}`, tn: slot.TokenNo, vt, id }, tx);
   });
