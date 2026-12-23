@@ -2,7 +2,8 @@
 import { Router } from 'express';
 import { query, h, bad, nz, withTransaction } from '../db/query.js';
 import { hashPassword } from '../utils/password.js';
-import { waNumber } from './whatsapp.js';
+import { waNumber, ensureSenderCols } from './whatsapp.js';
+import { logout as unlinkWhatsApp } from '../services/whatsapp.js';
 
 const router = Router();
 
@@ -20,7 +21,7 @@ ALTER TABLE ClinicMaster ADD
     RegdNo        NVARCHAR(50)  NULL;`;
 let clinicColsReady = null;
 const ensureClinicCols = () => {
-  clinicColsReady ||= query(CLINIC_LETTERHEAD_SQL).catch((e) => { clinicColsReady = null; throw e; });
+  clinicColsReady ||= query(CLINIC_LETTERHEAD_SQL).then(ensureSenderCols).catch((e) => { clinicColsReady = null; throw e; });
   return clinicColsReady;
 };
 
@@ -39,19 +40,28 @@ router.put('/clinic', h(async (req, res) => {
     q: nz(b.Qualification), dg: nz(b.Designation), rg: nz(b.RegdNo),
     wn: b.WhatsAppNo ? waNumber(b.WhatsAppNo) : null,
     wo: ['Clinic', 'Doctor'].includes(b.WhatsAppOwner) ? b.WhatsAppOwner : 'Clinic',
+    wn2: b.WhatsAppNo2 ? waNumber(b.WhatsAppNo2) : null,
+    wo2: ['Clinic', 'Doctor'].includes(b.WhatsAppOwner2) ? b.WhatsAppOwner2 : 'Clinic',
   };
-  if (p.wn && p.wn.length < 11) throw bad('Enter a valid WhatsApp number (10-digit mobile, or with country code)');
+  // Sends by default: the ticked number, or the only one there is.
+  p.wd = p.wn2 && (Number(b.WhatsAppDefault) === 2 || !p.wn) ? 2 : 1;
+  if ((p.wn && p.wn.length < 11) || (p.wn2 && p.wn2.length < 11)) throw bad('Enter a valid WhatsApp number (10-digit mobile, or with country code)');
+  if (p.wn && p.wn === p.wn2) throw bad('The two WhatsApp numbers must be different');
   await ensureClinicCols();
-  const [row] = await query('SELECT TOP 1 ClinicId, WhatsAppNo FROM ClinicMaster ORDER BY ClinicId');
+  const [row] = await query('SELECT TOP 1 ClinicId, WhatsAppNo, WhatsAppNo2 FROM ClinicMaster ORDER BY ClinicId');
   if (row) {
     // A new number has to be verified again.
     await query(`UPDATE ClinicMaster SET ClinicName=@n, DoctorName=@d, EmailId=@e, ContactNo=@c,
       Address=@a, Logo=@l, AppName=@app, Qualification=@q, Designation=@dg, RegdNo=@rg, WhatsAppNo=@wn, WhatsAppOwner=@wo,
       WhatsAppVerifiedAt=CASE WHEN ISNULL(WhatsAppNo,'')=ISNULL(@wn,'') THEN WhatsAppVerifiedAt END,
+      WhatsAppNo2=@wn2, WhatsAppOwner2=@wo2, WhatsAppDefault=@wd,
+      WhatsAppVerifiedAt2=CASE WHEN ISNULL(WhatsAppNo2,'')=ISNULL(@wn2,'') THEN WhatsAppVerifiedAt2 END,
       UpdatedAt=GETDATE() WHERE ClinicId=@id`, { ...p, id: row.ClinicId });
+    // Second number removed: its phone must not stay linked with nothing on screen to unlink it.
+    if (row.WhatsAppNo2 && !p.wn2) unlinkWhatsApp(2).catch((e) => console.error('WhatsApp unlink failed:', e.message));
   } else {
-    await query(`INSERT INTO ClinicMaster (ClinicName, DoctorName, EmailId, ContactNo, Address, Logo, AppName, Qualification, Designation, RegdNo, WhatsAppNo, WhatsAppOwner)
-      VALUES (@n,@d,@e,@c,@a,@l,@app,@q,@dg,@rg,@wn,@wo)`, p);
+    await query(`INSERT INTO ClinicMaster (ClinicName, DoctorName, EmailId, ContactNo, Address, Logo, AppName, Qualification, Designation, RegdNo, WhatsAppNo, WhatsAppOwner, WhatsAppNo2, WhatsAppOwner2, WhatsAppDefault)
+      VALUES (@n,@d,@e,@c,@a,@l,@app,@q,@dg,@rg,@wn,@wo,@wn2,@wo2,@wd)`, p);
   }
   res.json({ ok: true });
 }));

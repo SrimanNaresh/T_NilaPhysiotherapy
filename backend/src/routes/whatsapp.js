@@ -13,45 +13,97 @@ export const waNumber = (mobile) => {
   return d;
 };
 
-const clinicRow = async () => (await query('SELECT TOP 1 ClinicId, WhatsAppNo, WhatsAppOwner, WhatsAppVerifiedAt FROM ClinicMaster ORDER BY ClinicId'))[0];
+// Second WhatsApp number, and which of the two sends when staff do not pick one (NULL = the first).
+export const CLINIC_WHATSAPP2_SQL = `
+IF COL_LENGTH('ClinicMaster', 'WhatsAppNo2') IS NULL
+ALTER TABLE ClinicMaster ADD
+    WhatsAppNo2         NVARCHAR(20) NULL,
+    WhatsAppOwner2      NVARCHAR(10) NULL,
+    WhatsAppVerifiedAt2 DATETIME     NULL,
+    WhatsAppDefault     TINYINT      NULL;`;
+let senderColsReady = null;
+export const ensureSenderCols = () => {
+  senderColsReady ||= query(CLINIC_WHATSAPP2_SQL).catch((e) => { senderColsReady = null; throw e; });
+  return senderColsReady;
+};
+
+const SLOTS = [1, 2];
+const verifiedCol = (slot) => (slot === 2 ? 'WhatsAppVerifiedAt2' : 'WhatsAppVerifiedAt');
+
+async function clinicRow() {
+  await ensureSenderCols();
+  const [c] = await query(`SELECT TOP 1 ClinicId, WhatsAppNo, WhatsAppOwner, WhatsAppVerifiedAt,
+    WhatsAppNo2, WhatsAppOwner2, WhatsAppVerifiedAt2, WhatsAppDefault FROM ClinicMaster ORDER BY ClinicId`);
+  return c;
+}
+const senderOf = (c, slot) => (slot === 2
+  ? { no: waNumber(c?.WhatsAppNo2), owner: c?.WhatsAppOwner2 || 'Clinic', verifiedAt: c?.WhatsAppVerifiedAt2 }
+  : { no: waNumber(c?.WhatsAppNo), owner: c?.WhatsAppOwner || 'Clinic', verifiedAt: c?.WhatsAppVerifiedAt });
+const defaultSlot = (c) => (Number(c?.WhatsAppDefault) === 2 && waNumber(c?.WhatsAppNo2) ? 2 : 1);
+
+// The number asked for (1 or 2), else the clinic's default one.
+async function pickSlot(v) {
+  if (v === undefined || v === null || v === '') return defaultSlot(await clinicRow());
+  const slot = Number(v);
+  if (!SLOTS.includes(slot)) throw bad('Unknown WhatsApp number');
+  return slot;
+}
 
 // The sender check: the phone linked by QR code must be the WhatsApp number saved in Clinic Master.
 // Scanning the code proves the phone is in the clinic's hands and that the number is on WhatsApp,
 // so a match marks the number verified.
-async function checkSender() {
+async function checkSender(slot) {
   const c = await clinicRow();
-  const saved = waNumber(c?.WhatsAppNo);
-  const st = wa.status();
+  const { no: saved, owner, verifiedAt } = senderOf(c, slot);
+  const st = wa.status(slot);
   const linked = st.number ? waNumber(st.number) : null;
-  let verified = !!(c?.WhatsAppVerifiedAt && saved && linked === saved);
+  let verified = !!(verifiedAt && saved && linked === saved);
   let problem = null;
   if (!saved) problem = 'Add the clinic / doctor WhatsApp number in Clinic Master first.';
-  else if (st.state !== 'ready') problem = 'WhatsApp is not connected. Scan the QR code in Clinic Master first.';
+  else if (st.state !== 'ready') problem = `WhatsApp +${saved} is not connected. Scan its QR code in Clinic Master first.`;
   else if (linked !== saved) problem = `The linked phone is +${linked}, but Clinic Master has +${saved}. Unlink and scan with the +${saved} phone.`;
-  else if (!c.WhatsAppVerifiedAt) {
-    await query('UPDATE ClinicMaster SET WhatsAppVerifiedAt=GETDATE() WHERE ClinicId=@id', { id: c.ClinicId });
+  else if (!verifiedAt) {
+    await query(`UPDATE ClinicMaster SET ${verifiedCol(slot)}=GETDATE() WHERE ClinicId=@id`, { id: c.ClinicId });
     verified = true;
   }
-  const [row] = verified ? await query('SELECT WhatsAppVerifiedAt FROM ClinicMaster WHERE ClinicId=@id', { id: c.ClinicId }) : [];
-  return { saved, linked, verified, verifiedAt: row?.WhatsAppVerifiedAt || null, owner: c?.WhatsAppOwner || 'Clinic', problem };
+  const [row] = verified ? await query(`SELECT ${verifiedCol(slot)} AS At FROM ClinicMaster WHERE ClinicId=@id`, { id: c.ClinicId }) : [];
+  return { slot, saved, linked, verified, verifiedAt: row?.At || null, owner, problem };
 }
 
-async function requireSender() {
-  const s = await checkSender();
+// The verified slot to send from; throws when it is not linked. A message is never moved to the
+// other number by itself, so patients only hear from the number the clinic chose.
+async function requireSender(want) {
+  const slot = await pickSlot(want);
+  const s = await checkSender(slot);
   if (!s.verified) throw bad(s.problem || 'The WhatsApp number is not verified.', 409);
-  return s;
+  return slot;
 }
 
-router.get('/whatsapp/status', (req, res) => res.json(wa.status()));
-router.post('/whatsapp/connect', (req, res) => { wa.connect(); res.json(wa.status()); });
+router.get('/whatsapp/status', h(async (req, res) => res.json(wa.status(await pickSlot(req.query.slot)))));
+router.post('/whatsapp/connect', h(async (req, res) => {
+  const slot = await pickSlot(req.body?.Slot);
+  wa.connect(slot);
+  res.json(wa.status(slot));
+}));
 router.post('/whatsapp/logout', h(async (req, res) => {
-  await wa.logout();
-  await query('UPDATE ClinicMaster SET WhatsAppVerifiedAt=NULL');
-  res.json(wa.status());
+  const slot = await pickSlot(req.body?.Slot);
+  await wa.logout(slot);
+  await query(`UPDATE ClinicMaster SET ${verifiedCol(slot)}=NULL`);
+  res.json(wa.status(slot));
 }));
 
 // Clinic Master: link status plus whether the linked phone is the saved number (verifies it on a match).
-router.post('/whatsapp/verify', h(async (req, res) => res.json({ ...wa.status(), ...(await checkSender()) })));
+router.post('/whatsapp/verify', h(async (req, res) => {
+  const slot = await pickSlot(req.body?.Slot);
+  res.json({ ...wa.status(slot), ...(await checkSender(slot)) });
+}));
+
+// The saved numbers staff can send from.
+router.get('/whatsapp/senders', h(async (req, res) => {
+  const c = await clinicRow();
+  res.json(SLOTS.map((slot) => ({ slot, number: senderOf(c, slot).no, owner: senderOf(c, slot).owner, isDefault: defaultSlot(c) === slot }))
+    .filter((x) => x.number));
+}));
 
 // Send to the patient's own number (taken from the patient record, not from the browser).
 async function patientNumber(pid) {
@@ -71,7 +123,7 @@ router.post('/whatsapp/send-exercises', h(async (req, res) => {
   if (!ids.length) throw bad('Select at least one exercise');
   if (ids.length > 30) throw bad('Send at most 30 images at a time');
   const number = await patientNumber(pid);
-  await requireSender();
+  const slot = await requireSender(b.Slot);
 
   const rows = await query(`SELECT s.MasterSubTitleId, s.SubTitle, s.Image, t.Title FROM MasterSubTitle s
     JOIN MasterTitle t ON t.MasterTitleId=s.MasterTitleId
@@ -84,7 +136,7 @@ router.post('/whatsapp/send-exercises', h(async (req, res) => {
   }));
 
   try {
-    const out = await wa.send(number, String(b.Text || ''), images);
+    const out = await wa.send(slot, number, String(b.Text || ''), images);
     res.json({ ...out, number, images: images.length });
   } catch (e) { throw bad(e.message, e.status || 500); }
 }));
@@ -94,7 +146,7 @@ router.post('/whatsapp/send-bill', h(async (req, res) => {
   const bill = await loadBill(Number(req.body?.BillId));
   if (!bill) throw bad('Bill not found', 404);
   const number = await patientNumber(bill.PatientId);
-  await requireSender();
+  const slot = await requireSender(req.body?.Slot);
   const [clinic] = await query('SELECT TOP 1 * FROM ClinicMaster ORDER BY ClinicId');
   const c = clinic || {};
   const caption = [
@@ -103,7 +155,7 @@ router.post('/whatsapp/send-bill', h(async (req, res) => {
   ].filter(Boolean).join('\n');
   try {
     const pdf = await billPdf(bill, c);
-    const out = await wa.send(number, '', [{ dataUrl: `data:application/pdf;base64,${pdf.toString('base64')}`, name: `Bill-${bill.BillNo}.pdf`, caption }]);
+    const out = await wa.send(slot, number, '', [{ dataUrl: `data:application/pdf;base64,${pdf.toString('base64')}`, name: `Bill-${bill.BillNo}.pdf`, caption }]);
     res.json({ ...out, number, billNo: bill.BillNo });
   } catch (e) { throw bad(e.message, e.status || 500); }
 }));
@@ -131,9 +183,9 @@ router.post('/whatsapp/send', h(async (req, res) => {
   });
   if (total > MAX_TOTAL) throw bad('Files together must be under 15 MB');
   const number = await patientNumber(Number(b.PatientId));
-  await requireSender();
+  const slot = await requireSender(b.Slot);
   try {
-    const out = await wa.send(number, text, media);
+    const out = await wa.send(slot, number, text, media);
     res.json({ ...out, number, files: media.length });
   } catch (e) { throw bad(e.message, e.status || 500); }
 }));
@@ -216,7 +268,7 @@ export async function sendTemplateToPatient(patientId, templateId, bookingId) {
     if (!t) return { sent: false, reason: 'No default WhatsApp template. Set one in Clinic Master.' };
     const [p] = await query('SELECT Name FROM Patient WHERE PatientId=@pid', { pid: Number(patientId) });
     const number = await patientNumber(Number(patientId));
-    await requireSender();
+    const slot = await requireSender();
     const [c] = await query('SELECT TOP 1 ClinicName FROM ClinicMaster ORDER BY ClinicId');
     const [bk] = bookingId ? await query(`SELECT b.ConfirmTime, b.TokenNo, e.Name AS DoctorName FROM Booking b
       LEFT JOIN Employee e ON e.EmployeeId=b.DoctorId WHERE b.BookingId=@id`, { id: Number(bookingId) }) : [];
@@ -225,7 +277,7 @@ export async function sendTemplateToPatient(patientId, templateId, bookingId) {
       name: p?.Name, clinic: c?.ClinicName, date: fmtDate(when), time: fmtTime(when),
       token: bk?.TokenNo ? String(bk.TokenNo) : '', doctor: bk?.DoctorName || '',
     });
-    await wa.send(number, text, []);
+    await wa.send(slot, number, text, []);
     return { sent: true, template: t.Name, number };
   } catch (e) {
     return { sent: false, reason: e.message };

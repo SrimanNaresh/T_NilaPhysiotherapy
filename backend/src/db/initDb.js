@@ -44,6 +44,14 @@ ALTER TABLE ClinicMaster ADD
     WhatsAppOwner      NVARCHAR(10) NULL,
     WhatsAppVerifiedAt DATETIME     NULL;
 
+-- Second WhatsApp number, and which one (1 or 2) sends when staff do not pick (NULL = the first).
+IF COL_LENGTH('ClinicMaster', 'WhatsAppNo2') IS NULL
+ALTER TABLE ClinicMaster ADD
+    WhatsAppNo2         NVARCHAR(20) NULL,
+    WhatsAppOwner2      NVARCHAR(10) NULL,
+    WhatsAppVerifiedAt2 DATETIME     NULL,
+    WhatsAppDefault     TINYINT      NULL;
+
 -- WhatsApp message templates staff pick when sending ({name} = patient, {clinic} = clinic name).
 IF NOT EXISTS (SELECT * FROM sysobjects WHERE name='WhatsAppTemplate' AND xtype='U')
 BEGIN

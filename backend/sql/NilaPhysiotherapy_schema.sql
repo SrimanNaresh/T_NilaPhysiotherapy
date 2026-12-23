@@ -61,6 +61,15 @@ ALTER TABLE dbo.ClinicMaster ADD
     WhatsAppVerifiedAt  DATETIME      NULL;
 GO
 
+-- Second WhatsApp number, and which one (1 or 2) sends when staff do not pick (NULL = the first).
+IF COL_LENGTH(N'dbo.ClinicMaster', N'WhatsAppNo2') IS NULL
+ALTER TABLE dbo.ClinicMaster ADD
+    WhatsAppNo2         NVARCHAR(20)  NULL,
+    WhatsAppOwner2      NVARCHAR(10)  NULL,          -- Clinic | Doctor
+    WhatsAppVerifiedAt2 DATETIME      NULL,
+    WhatsAppDefault     TINYINT       NULL;
+GO
+
 -- Licence / subscription validity.
 IF OBJECT_ID(N'dbo.Validity', N'U') IS NULL
 CREATE TABLE dbo.Validity (

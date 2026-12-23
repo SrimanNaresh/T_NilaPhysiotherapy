@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import api, { errMsg } from './api';
-import { Button } from '../components/ui';
+import { Button, Select } from '../components/ui';
 
 // WhatsApp helpers shared by Follow-up reminders and Examine › Exercise / Modality.
 
@@ -31,20 +31,49 @@ export const waLink = (mobile, text) => (isMobileDevice()
   ? `https://wa.me/${waNumber(mobile)}?text=${encodeURIComponent(text)}`
   : `https://web.whatsapp.com/send?phone=${waNumber(mobile)}&text=${encodeURIComponent(text)}`);
 
-// Server's WhatsApp link-up: status, and the QR code to scan while it is waiting. Polls while open.
-export function useWhatsAppLink(active) {
+// Server's WhatsApp link-up for one of the two numbers (slot 1 or 2; none = the default number):
+// status, and the QR code to scan while it is waiting. Polls while active.
+export function useWhatsAppLink(active, slot) {
   const [st, setSt] = useState(null); // { state, qr, error, number }
-  const poll = async () => {
-    try { setSt((await api.get('/whatsapp/status')).data); } catch (e) { setSt({ state: 'error', error: errMsg(e) }); }
-  };
   useEffect(() => {
+    setSt(null);
     if (!active) return undefined;
+    let live = true; // ignore a late answer for the number shown before
+    const poll = async () => {
+      let next;
+      try { next = (await api.get('/whatsapp/status', { params: { slot } })).data; } catch (e) { next = { state: 'error', error: errMsg(e) }; }
+      if (live) setSt(next);
+    };
     poll();
     const t = setInterval(poll, 2500);
-    return () => clearInterval(t);
-  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
-  const connect = async () => { try { setSt((await api.post('/whatsapp/connect')).data); } catch (e) { setSt({ state: 'error', error: errMsg(e) }); } };
+    return () => { live = false; clearInterval(t); };
+  }, [active, slot]);
+  const connect = async () => { try { setSt((await api.post('/whatsapp/connect', { Slot: slot })).data); } catch (e) { setSt({ state: 'error', error: errMsg(e) }); } };
   return { st, connect };
+}
+
+// Which of the clinic's numbers to send from. Opens on the default one; `picker` is null when there
+// is only one number to choose.
+export function useWhatsAppSender(open) {
+  const [senders, setSenders] = useState([]);
+  const [slot, setSlot] = useState(undefined);
+  useEffect(() => {
+    if (!open) return;
+    setSlot(undefined);
+    api.get('/whatsapp/senders').then((r) => {
+      setSenders(r.data);
+      setSlot(r.data.find((x) => x.isDefault)?.slot);
+    }).catch(() => setSenders([]));
+  }, [open]);
+  const picker = senders.length > 1 ? (
+    <div>
+      <label htmlFor="wa-from" className="label">Send from</label>
+      <Select id="wa-from" value={slot ?? ''} onChange={(e) => setSlot(Number(e.target.value))}>
+        {senders.map((x) => <option key={x.slot} value={x.slot}>+{x.number} · {x.owner}{x.isDefault ? ' (default)' : ''}</option>)}
+      </Select>
+    </div>
+  ) : null;
+  return { slot, picker };
 }
 
 export function WhatsAppLinkPanel({ st, connect }) {

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Paperclip, X, FileText, Loader2 } from 'lucide-react';
 import api, { errMsg } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { WhatsAppIcon, WhatsAppLinkPanel, useWhatsAppLink, waNumber } from '../lib/whatsapp';
+import { WhatsAppIcon, WhatsAppLinkPanel, useWhatsAppLink, useWhatsAppSender, waNumber } from '../lib/whatsapp';
 import { Button, Modal, Select, Textarea, useToast } from './ui';
 import { fillTemplate } from './WhatsAppTemplates';
 
@@ -46,7 +46,8 @@ export default function SendWhatsAppDialog({ open, onClose, patient }) {
   const [check, setCheck] = useState(null);
   const [templates, setTemplates] = useState([]);
   const [tpl, setTpl] = useState('');
-  const { st, connect } = useWhatsAppLink(open);
+  const { slot, picker } = useWhatsAppSender(open);
+  const { st, connect } = useWhatsAppLink(open, slot);
   const number = waNumber(patient?.MobileNo);
   const okNumber = number.length >= 11;
 
@@ -72,9 +73,12 @@ export default function SendWhatsAppDialog({ open, onClose, patient }) {
 
   // Same sender check as the server: the linked phone must be the verified Clinic Master number.
   useEffect(() => {
-    if (!open || st?.state !== 'ready') { setCheck(null); return; }
-    api.post('/whatsapp/verify').then((r) => setCheck(r.data)).catch((e) => setCheck({ verified: false, problem: errMsg(e) }));
-  }, [open, st?.state, st?.number]);
+    setCheck(null);
+    if (!open || st?.state !== 'ready') return undefined;
+    let live = true;
+    api.post('/whatsapp/verify', { Slot: slot }).then((r) => live && setCheck(r.data)).catch((e) => live && setCheck({ verified: false, problem: errMsg(e) }));
+    return () => { live = false; };
+  }, [open, slot, st?.state, st?.number]);
 
   const addFiles = async (e) => {
     const list = [...(e.target.files || [])];
@@ -100,7 +104,7 @@ export default function SendWhatsAppDialog({ open, onClose, patient }) {
   const send = async () => {
     setBusy(true);
     try {
-      const r = await api.post('/whatsapp/send', { PatientId: patient.PatientId, Text: text, Files: files.map(({ name, dataUrl }) => ({ name, dataUrl })) });
+      const r = await api.post('/whatsapp/send', { PatientId: patient.PatientId, Slot: slot, Text: text, Files: files.map(({ name, dataUrl }) => ({ name, dataUrl })) });
       toast(`Sent to ${patient.Name || 'patient'} on WhatsApp${r.data.files ? ` (${r.data.files} file${r.data.files === 1 ? '' : 's'})` : ''}`);
       onClose();
     } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }
@@ -116,6 +120,7 @@ export default function SendWhatsAppDialog({ open, onClose, patient }) {
             : <span className="font-semibold text-red-600">No valid mobile number for this patient</span>}
           {ready && check?.verified && <span className="ml-auto flex items-center gap-1.5 text-12 text-[#1DA851]"><span className="h-2 w-2 rounded-full bg-[#25D366]" /> From +{check.linked}</span>}
         </div>
+        {picker}
         <WhatsAppLinkPanel st={st} connect={connect} />
         {ready && check && !check.verified && (
           <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-13 text-red-700">{check.problem}</p>

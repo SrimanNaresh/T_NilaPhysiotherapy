@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Save, Upload, Trash2, ShieldCheck, ShieldAlert, RefreshCw, Unlink } from 'lucide-react';
+import { Save, Upload, Trash2, ShieldCheck, ShieldAlert, RefreshCw, Unlink, Plus } from 'lucide-react';
 import api, { errMsg } from '../../lib/api';
 import { useAuth } from '../../lib/auth';
 import { fDateTime } from '../../lib/fmt';
@@ -7,55 +7,50 @@ import { WhatsAppIcon, WhatsAppLinkPanel, useWhatsAppLink, waNumber } from '../.
 import { Button, Card, Field, Input, PageHeader, Textarea, useToast } from '../../components/ui';
 import WhatsAppTemplates from '../../components/WhatsAppTemplates';
 
-// WhatsApp sender: number to send from (clinic's or doctor's) and its link-up. Verified when the phone
-// that scans the QR code is this same number.
-function WhatsAppSetup({ f, setF, saved }) {
+// One WhatsApp sender (slot 1 or 2): number to send from (clinic's or doctor's) and its link-up. Verified
+// when the phone that scans the QR code is this same number.
+function WhatsAppNumber({ slot, f, setF, saved, onRemove }) {
   const toast = useToast();
-  const savedNo = waNumber(saved.WhatsAppNo);
-  const dirty = waNumber(f.WhatsAppNo) !== savedNo;
-  const { st, connect } = useWhatsAppLink(!!savedNo && !dirty);
+  const sfx = slot === 2 ? '2' : '';
+  const [noKey, ownerKey] = [`WhatsAppNo${sfx}`, `WhatsAppOwner${sfx}`];
+  const savedNo = waNumber(saved[noKey]);
+  const dirty = waNumber(f[noKey]) !== savedNo;
+  const { st, connect } = useWhatsAppLink(!!savedNo && !dirty, slot);
   const [check, setCheck] = useState(null); // { verified, linked, verifiedAt, problem }
   const [busy, setBusy] = useState(false);
 
   const verify = async () => {
-    try { setCheck((await api.post('/whatsapp/verify')).data); } catch (e) { setCheck({ verified: false, problem: errMsg(e) }); }
+    try { setCheck((await api.post('/whatsapp/verify', { Slot: slot })).data); } catch (e) { setCheck({ verified: false, problem: errMsg(e) }); }
   };
   // Check the linked phone against the saved number whenever it (re)connects or the number changes.
-  useEffect(() => { if (st?.state === 'ready' && savedNo) verify(); else setCheck(null); }, [st?.state, st?.number, savedNo, saved.WhatsAppVerifiedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (st?.state === 'ready' && savedNo) verify(); else setCheck(null); }, [st?.state, st?.number, savedNo, saved[`WhatsAppVerifiedAt${sfx}`]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const unlink = async () => {
-    if (!window.confirm(`Unlink WhatsApp${st?.number ? ` +${st.number}` : ''} from this app? Messages cannot be sent until a phone is linked again.`)) return;
+    if (!window.confirm(`Unlink WhatsApp${st?.number ? ` +${st.number}` : ''} from this app? Messages cannot be sent from this number until a phone is linked again.`)) return;
     setBusy(true);
-    try { await api.post('/whatsapp/logout'); setCheck(null); toast('WhatsApp unlinked'); connect(); } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }
+    try { await api.post('/whatsapp/logout', { Slot: slot }); setCheck(null); toast('WhatsApp unlinked'); connect(); } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }
   };
 
-  const owner = f.WhatsAppOwner || 'Clinic';
+  const owner = f[ownerKey] || 'Clinic';
   const ready = st?.state === 'ready';
 
   return (
-    <Card className="mt-4">
-      <div className="mb-4 flex items-center gap-2">
-        <span className="grid h-8 w-8 place-items-center rounded-lg bg-[#25D366]/10 text-[#1DA851]"><WhatsAppIcon size={18} /></span>
-        <div>
-          <h3 className="text-sm font-bold text-ink-900">WhatsApp</h3>
-          <p className="text-12 text-ink-500">Number used to send messages and images to patients</p>
-        </div>
-      </div>
-
+    <div>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        <Field label="Number belongs to">
-          <div className="inline-flex rounded-lg bg-ink-100 p-0.5" role="radiogroup" aria-label="Number belongs to">
+        <Field label={`${slot === 2 ? 'Second number' : 'Number'} belongs to`}>
+          <div className="inline-flex rounded-lg bg-ink-100 p-0.5" role="radiogroup" aria-label={`${slot === 2 ? 'Second number' : 'Number'} belongs to`}>
             {['Clinic', 'Doctor'].map((k) => (
-              <button key={k} type="button" role="radio" aria-checked={owner === k} onClick={() => setF({ ...f, WhatsAppOwner: k })}
+              <button key={k} type="button" role="radio" aria-checked={owner === k} onClick={() => setF({ ...f, [ownerKey]: k })}
                 className={`rounded-md px-4 py-1.5 text-sm font-semibold transition-colors ${owner === k ? 'bg-white text-brand-700 shadow-sm' : 'text-ink-500 hover:text-ink-700'}`}>
                 {k}
               </button>
             ))}
           </div>
         </Field>
-        <Field label={`${owner} WhatsApp Number`} hint="10-digit mobile, or with country code">
-          <Input inputMode="tel" placeholder="e.g. 98765 43210" value={f.WhatsAppNo || ''} onChange={(e) => setF({ ...f, WhatsAppNo: e.target.value })} />
+        <Field label={`${owner} WhatsApp Number${slot === 2 ? ' 2' : ''}`} hint="10-digit mobile, or with country code">
+          <Input inputMode="tel" placeholder="e.g. 98765 43210" value={f[noKey] || ''} onChange={(e) => setF({ ...f, [noKey]: e.target.value })} />
         </Field>
+        {onRemove && <div className="flex items-center"><Button variant="ghost" size="sm" icon={Trash2} onClick={onRemove}>Remove second number</Button></div>}
       </div>
 
       <div className="mt-4 space-y-3">
@@ -64,7 +59,7 @@ function WhatsAppSetup({ f, setF, saved }) {
         )}
         {dirty && (
           <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-13 text-amber-800">
-            {waNumber(f.WhatsAppNo) ? 'Save to verify this number.' : 'Save to remove the WhatsApp number. Sending will stop until a number is added.'}
+            {waNumber(f[noKey]) ? 'Save to verify this number.' : 'Save to remove this WhatsApp number. Messages will no longer be sent from it.'}
           </p>
         )}
         {savedNo && !dirty && (
@@ -88,6 +83,46 @@ function WhatsAppSetup({ f, setF, saved }) {
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+function WhatsAppSetup({ f, setF, saved }) {
+  const [adding, setAdding] = useState(false);
+  const has2 = !!(f.WhatsAppNo2 || saved.WhatsAppNo2);
+  const removeSecond = () => { setAdding(false); setF({ ...f, WhatsAppNo2: '', WhatsAppDefault: 1 }); };
+  const both = !!waNumber(f.WhatsAppNo) && !!waNumber(f.WhatsAppNo2);
+  const def = Number(f.WhatsAppDefault) === 2 ? 2 : 1;
+
+  return (
+    <Card className="mt-4">
+      <div className="mb-4 flex items-center gap-2">
+        <span className="grid h-8 w-8 place-items-center rounded-lg bg-[#25D366]/10 text-[#1DA851]"><WhatsAppIcon size={18} /></span>
+        <div>
+          <h3 className="text-sm font-bold text-ink-900">WhatsApp</h3>
+          <p className="text-12 text-ink-500">Numbers used to send messages and images to patients (up to two)</p>
+        </div>
+      </div>
+
+      <WhatsAppNumber slot={1} f={f} setF={setF} saved={saved} />
+      <div className="mt-5 border-t border-ink-100 pt-5">
+        {has2 || adding
+          ? <WhatsAppNumber slot={2} f={f} setF={setF} saved={saved} onRemove={f.WhatsAppNo2 || adding ? removeSecond : undefined} />
+          : <Button variant="secondary" size="sm" icon={Plus} onClick={() => setAdding(true)}>Add second number</Button>}
+      </div>
+      {both && (
+        <div className="mt-5 border-t border-ink-100 pt-5">
+          <span className="label">Default number</span>
+          <div className="flex flex-wrap gap-x-6 gap-y-2" role="radiogroup" aria-label="Default number">
+            {[[1, f.WhatsAppNo], [2, f.WhatsAppNo2]].map(([slot, no]) => (
+              <label key={slot} className="flex items-center gap-2 text-sm text-ink-700">
+                <input type="radio" name="wa-default" checked={def === slot} onChange={() => setF({ ...f, WhatsAppDefault: slot })} /> +{waNumber(no)}
+              </label>
+            ))}
+          </div>
+          <p className="mt-1 text-11 text-ink-400">Sends booking, check-in, follow-up and bill messages. Staff can pick the other number when writing to a patient.</p>
+        </div>
+      )}
       <WhatsAppTemplates />
     </Card>
   );

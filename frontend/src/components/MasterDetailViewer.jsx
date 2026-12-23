@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Dumbbell, Zap, ImageOff, MapPin, PenLine, Plus, Pencil, Check, X, CheckSquare, Loader2 } from 'lucide-react';
 import api, { errMsg } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { WhatsAppIcon, WhatsAppLinkPanel, useWhatsAppLink, waNumber } from '../lib/whatsapp';
+import { WhatsAppIcon, WhatsAppLinkPanel, useWhatsAppLink, useWhatsAppSender, waNumber } from '../lib/whatsapp';
 import { Button, Modal, Select, Spinner, Textarea, useToast } from './ui';
 import ImageAnnotator from './ImageAnnotator';
 import { EditDialog } from '../pages/examine/MasterDetails';
@@ -32,7 +32,8 @@ function SendDialog({ open, onClose, patientId, mobileNo, patientName, initialTe
   const toast = useToast();
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
-  const { st, connect } = useWhatsAppLink(open);
+  const { slot, picker } = useWhatsAppSender(open);
+  const { st, connect } = useWhatsAppLink(open, slot);
   useEffect(() => { if (open) setText(initialText); }, [open, initialText]);
   const number = waNumber(mobileNo);
   const withImages = picked.filter((p) => p.image);
@@ -42,7 +43,7 @@ function SendDialog({ open, onClose, patientId, mobileNo, patientName, initialTe
   const send = async () => {
     setBusy(true);
     try {
-      const r = await api.post('/whatsapp/send-exercises', { PatientId: patientId, SubTitleIds: picked.map((p) => p.id), Text: text });
+      const r = await api.post('/whatsapp/send-exercises', { PatientId: patientId, Slot: slot, SubTitleIds: picked.map((p) => p.id), Text: text });
       toast(`Sent to ${patientName || 'patient'} on WhatsApp (${r.data.images} image${r.data.images === 1 ? '' : 's'} + message)`);
       onSent();
     } catch (e) { toast(errMsg(e), 'error'); } finally { setBusy(false); }
@@ -58,6 +59,7 @@ function SendDialog({ open, onClose, patientId, mobileNo, patientName, initialTe
             : <span className="font-semibold text-red-600">No valid mobile number for this patient</span>}
           <span className="ml-auto text-ink-400">{picked.length} selected · {withImages.length} image{withImages.length === 1 ? '' : 's'}</span>
         </div>
+        {picker}
         <WhatsAppLinkPanel st={st} connect={connect} />
         {ready && (
           <p className="flex items-center gap-1.5 text-12 text-[#1DA851]">
